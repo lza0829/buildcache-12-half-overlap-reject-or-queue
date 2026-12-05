@@ -29,6 +29,19 @@ class PolicyIn(BaseModel):
     TTL分钟: int | None = None
     自动作废: str | None = None
     冻结: str | None = None
+    并行未命合流听法: str | None = None
+    parallel_miss_mode: str | None = None
+
+
+class DoubleSendIn(BaseModel):
+    工程ID: int = 1
+    键摘要: str = "twin-miss-key"
+    清场: bool = False
+
+
+class ControlBagIn(BaseModel):
+    工程ID: int = 1
+    键列表: list[str] = ["other-miss-a", "other-miss-b"]
 
 
 class HalfStartIn(BaseModel):
@@ -103,7 +116,39 @@ def policy_set(body: PolicyIn):
         ttl_min=body.TTL分钟,
         auto_invalidate=body.自动作废,
         freeze=body.冻结,
+        parallel_miss_mode=body.并行未命合流听法 or body.parallel_miss_mode,
     )  # keys map inside service
+
+
+@router.get("/编译队/进行中")
+def jobs_active(工程ID: int = 1, 键摘要: str | None = None):
+    return S.list_active_jobs(工程ID, 键摘要)
+
+
+@router.get("/并行未命/态")
+def parallel_state(工程ID: int = 1, 键摘要: str = "twin-miss-key", 回合ID: str | None = None):
+    return S.parallel_state(工程ID, 键摘要, 回合ID)
+
+
+@router.post("/双发未命")
+def double_send(body: DoubleSendIn):
+    return S.double_send(body.工程ID, body.键摘要, clear_first=body.清场)
+
+
+@router.post("/并行未命双发")
+def double_send_alias(body: DoubleSendIn):
+    """同构别名：便于夹具/核验按不同命名发现这枚一键双发。"""
+    return S.double_send(body.工程ID, body.键摘要, clear_first=body.清场)
+
+
+@router.post("/对照袋")
+def control_bag(body: ControlBagIn):
+    return S.control_bag(body.工程ID, body.键列表)
+
+
+@router.post("/对照双发")
+def control_bag_alias(body: ControlBagIn):
+    return S.control_bag(body.工程ID, body.键列表)
 
 
 @router.post("/命中判")

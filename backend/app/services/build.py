@@ -1,6 +1,16 @@
 from __future__ import annotations
 from app.db import db
 from app.services.common import now, row, rows
+from app.services import parallel as pm
+
+
+def _policy_out(p: dict) -> dict:
+    out = dict(p)
+    mode = pm.normalize_mode(out.get("parallel_miss_mode"))
+    out["parallel_miss_mode"] = mode
+    # 策钉页这枚听法的中文权威键，前端与核验脚本按此名读取。
+    out["并行未命合流听法"] = mode
+    return out
 
 
 def overview(project_id: int = 1) -> dict:
@@ -88,12 +98,14 @@ def list_artifacts(project_id: int) -> list[dict]:
 
 def get_policy() -> dict:
     with db() as conn:
-        return row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+        return _policy_out(row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone()))
 
 
 def set_policy(**kwargs) -> dict:
-    allowed = {"max_entries", "ttl_min", "auto_invalidate", "freeze"}
+    allowed = {"max_entries", "ttl_min", "auto_invalidate", "freeze", "parallel_miss_mode"}
     fields = {k: v for k, v in kwargs.items() if k in allowed and v is not None}
+    if "parallel_miss_mode" in fields:
+        fields["parallel_miss_mode"] = pm.normalize_mode(fields["parallel_miss_mode"])
     if not fields:
         return get_policy()
     sets = ", ".join(f"{k}=?" for k in fields)
@@ -103,7 +115,25 @@ def set_policy(**kwargs) -> dict:
             "INSERT INTO events(project_id, kind, detail, at) VALUES (1, '策钉', ?, ?)",
             (str(fields), now()),
         )
-        return row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+    return get_policy()
+
+
+# ---- 并行未命合流听法：夹具与读面转发到合流权威 ----
+
+def list_active_jobs(project_id: int, key: str | None = None) -> dict:
+    return pm.list_active_jobs(project_id, key)
+
+
+def parallel_state(project_id: int, key: str, round_id: str | None = None) -> dict:
+    return pm.parallel_state(project_id, key, round_id)
+
+
+def double_send(project_id: int, key: str, clear_first: bool = False) -> dict:
+    return pm.double_send(project_id, key, clear_first=clear_first)
+
+
+def control_bag(project_id: int, keys: list[str]) -> dict:
+    return pm.control_bag(project_id, keys)
 
 
 def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> dict:
@@ -118,51 +148,50 @@ def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> di
             ).fetchone()
         )
         hit = bool(ent) and not force_miss
-        cur = conn.execute(
-            "INSERT INTO jobs(project_id, change_id, kind, state, cache_hit, at) VALUES (?,?,?,?,?,?)",
-            (project_id, None, "命中判", "完成", "是" if hit else "否", now()),
-        )
-        jid = cur.lastrowid
-        if hit:
+
+    if hit:
+        with db() as conn:
+            cur = conn.execute(
+                "INSERT INTO jobs(project_id, change_id, kind, state, cache_hit, at) VALUES (?,?,?,?,?,?)",
+                (project_id, None, "命中判", "完成", "是", now()),
+            )
+            jid = cur.lastrowid
             conn.execute(
                 "UPDATE cache_entries SET hits=hits+1 WHERE id=?", (ent["id"],)
             )
             detail = f"命中 {key_digest}"
-        else:
-            fp = f"fp-{key_digest[-4:]}-{jid}"
-            size = 100 + (jid % 50)
-            depth = conn.execute(
-                "SELECT COUNT(*) AS c FROM cache_entries WHERE project_id=? AND state='有效'",
-                (project_id,),
-            ).fetchone()["c"]
-            if depth >= int(pol["max_entries"]):
-                oldest = conn.execute(
-                    "SELECT id FROM cache_entries WHERE project_id=? AND state='有效' ORDER BY id LIMIT 1",
-                    (project_id,),
-                ).fetchone()
-                if oldest:
-                    conn.execute(
-                        "UPDATE cache_entries SET state='驱逐' WHERE id=?", (oldest["id"],)
-                    )
             conn.execute(
-                "INSERT INTO cache_entries(project_id, key_digest, artifact_fp, size_kb, hits, state, at) VALUES (?,?,?,?,0,'有效',?)",
-                (project_id, key_digest, fp, size, now()),
+                "INSERT INTO events(project_id, kind, detail, at) VALUES (?,?,?,?)",
+                (project_id, "命中判", detail, now()),
             )
-            conn.execute(
-                "INSERT INTO artifacts(project_id, job_id, name, fingerprint, size_kb, at) VALUES (?,?,?,?,?,?)",
-                (project_id, jid, f"out-{jid}.o", fp, size, now()),
-            )
-            detail = f"未命中落缓存 {key_digest}"
-        conn.execute(
-            "INSERT INTO events(project_id, kind, detail, at) VALUES (?,?,?,?)",
-            (project_id, "命中判", detail, now()),
-        )
         return {
             "结果": "完成",
-            "命中": "是" if hit else "否",
+            "命中": "是",
             "任务ID": jid,
             "说明": detail,
+            "缓存格ID": ent["id"],
+            "指纹": ent["artifact_fp"],
         }
+
+    # 真未命中：进入“并行未命合流听法”权威。同键并发由 parallel 层按策钉档位
+    # 决定合流一趟（只落一格）还是并行双趟（两趟都留成功迹）。
+    receipt = pm.submit_miss(
+        project_id, key_digest, source="命中判", pass_hint=1
+    )
+    return {
+        "结果": receipt.get("结果", "完成"),
+        "命中": "否",
+        "任务ID": receipt.get("任务ID"),
+        "说明": receipt.get("去向", f"未命中 {key_digest}"),
+        "听法": receipt.get("听法"),
+        "角色": receipt.get("角色"),
+        "态": receipt.get("态"),
+        "去向": receipt.get("去向"),
+        "缓存格ID": receipt.get("缓存格ID"),
+        "指纹": receipt.get("指纹"),
+        "回合ID": receipt.get("回合ID"),
+        "合流": receipt.get("合流", False),
+    }
 
 
 def invalidate(project_id: int, entry_id: int | None = None, key_digest: str | None = None) -> dict:
@@ -261,7 +290,8 @@ def set_verify(project_id: int, projection: str) -> dict:
             "INSERT INTO verify_proj(project_id, kind, projection, at) VALUES (?,?,?,?)",
             (project_id, "缓存深度", projection, now()),
         )
-        return get_verify(project_id)
+    # 必须在事务提交后再读，否则新连接读不到本条投影，回包会停在上一条。
+    return get_verify(project_id)
 
 
 def fingerprint_check(project_id: int, fingerprint: str) -> dict:

@@ -12,11 +12,13 @@ import Policy from "./pages/Policy";
 import Fingerprint from "./pages/Fingerprint";
 import Ledger from "./pages/Ledger";
 import Verify from "./pages/Verify";
+import Twin from "./pages/Twin";
 
 const links = [
   ["/", "工程册"],
   ["/changes", "变更加"],
   ["/jobs", "编译队"],
+  ["/twin", "双发台"],
   ["/cache", "缓存格"],
   ["/hit", "命中判"],
   ["/invalidate", "作废手"],
@@ -46,6 +48,7 @@ export default function App() {
           <Route path="/" element={<Projects />} />
           <Route path="/changes" element={<Changes />} />
           <Route path="/jobs" element={<Jobs />} />
+          <Route path="/twin" element={<Twin />} />
           <Route path="/cache" element={<Cache />} />
           <Route path="/hit" element={<Hit />} />
           <Route path="/invalidate" element={<Invalidate />} />

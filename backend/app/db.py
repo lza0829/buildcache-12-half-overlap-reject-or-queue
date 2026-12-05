@@ -55,6 +55,15 @@ def init_schema(conn: sqlite3.Connection) -> None:
           kind TEXT NOT NULL,
           state TEXT NOT NULL,
           cache_hit TEXT NOT NULL DEFAULT '否',
+          target_key TEXT NOT NULL DEFAULT '',
+          round_id TEXT NOT NULL DEFAULT '',
+          coord_id INTEGER,
+          pass_no INTEGER NOT NULL DEFAULT 0,
+          role TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT '',
+          disposition TEXT NOT NULL DEFAULT '',
+          fingerprint TEXT NOT NULL DEFAULT '',
+          parent_job_id INTEGER,
           at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS cache_entries (
@@ -65,6 +74,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           size_kb INTEGER NOT NULL,
           hits INTEGER NOT NULL DEFAULT 0,
           state TEXT NOT NULL DEFAULT '有效',
+          round_id TEXT NOT NULL DEFAULT '',
           at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS artifacts (
@@ -81,7 +91,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
           max_entries INTEGER NOT NULL,
           ttl_min INTEGER NOT NULL,
           auto_invalidate TEXT NOT NULL DEFAULT '是',
-          freeze TEXT NOT NULL DEFAULT '否'
+          freeze TEXT NOT NULL DEFAULT '否',
+          parallel_miss_mode TEXT NOT NULL DEFAULT '合流一趟'
         );
         CREATE TABLE IF NOT EXISTS inflight (
           id INTEGER PRIMARY KEY,
@@ -97,6 +108,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           project_id INTEGER NOT NULL,
           kind TEXT NOT NULL,
           detail TEXT NOT NULL DEFAULT '',
+          round_id TEXT NOT NULL DEFAULT '',
           at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS verify_proj (
@@ -106,5 +118,54 @@ def init_schema(conn: sqlite3.Connection) -> None:
           projection TEXT NOT NULL,
           at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS miss_coords (
+          id INTEGER PRIMARY KEY,
+          project_id INTEGER NOT NULL,
+          key_digest TEXT NOT NULL,
+          round_id TEXT NOT NULL DEFAULT '',
+          mode TEXT NOT NULL,
+          leader_job_id INTEGER,
+          cache_entry_id INTEGER,
+          artifact_fp TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT '编译中',
+          created_at TEXT NOT NULL,
+          closed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_key ON jobs(project_id, target_key, state);
+        CREATE INDEX IF NOT EXISTS idx_cache_key ON cache_entries(project_id, key_digest, state);
+        CREATE INDEX IF NOT EXISTS idx_events_round ON events(project_id, round_id);
         """
     )
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the initial snapshot to older databases."""
+    job_cols = _columns(conn, "jobs")
+    for name, ddl in (
+        ("target_key", "ALTER TABLE jobs ADD COLUMN target_key TEXT NOT NULL DEFAULT ''"),
+        ("round_id", "ALTER TABLE jobs ADD COLUMN round_id TEXT NOT NULL DEFAULT ''"),
+        ("coord_id", "ALTER TABLE jobs ADD COLUMN coord_id INTEGER"),
+        ("pass_no", "ALTER TABLE jobs ADD COLUMN pass_no INTEGER NOT NULL DEFAULT 0"),
+        ("role", "ALTER TABLE jobs ADD COLUMN role TEXT NOT NULL DEFAULT ''"),
+        ("source", "ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT ''"),
+        ("disposition", "ALTER TABLE jobs ADD COLUMN disposition TEXT NOT NULL DEFAULT ''"),
+        ("fingerprint", "ALTER TABLE jobs ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''"),
+        ("parent_job_id", "ALTER TABLE jobs ADD COLUMN parent_job_id INTEGER"),
+    ):
+        if name not in job_cols:
+            conn.execute(ddl)
+    cache_cols = _columns(conn, "cache_entries")
+    if "round_id" not in cache_cols:
+        conn.execute("ALTER TABLE cache_entries ADD COLUMN round_id TEXT NOT NULL DEFAULT ''")
+    event_cols = _columns(conn, "events")
+    if "round_id" not in event_cols:
+        conn.execute("ALTER TABLE events ADD COLUMN round_id TEXT NOT NULL DEFAULT ''")
+    pol_cols = _columns(conn, "policy")
+    if "parallel_miss_mode" not in pol_cols:
+        conn.execute(
+            "ALTER TABLE policy ADD COLUMN parallel_miss_mode TEXT NOT NULL DEFAULT '合流一趟'"
+        )
